@@ -38,7 +38,7 @@ This project does not change any of that. It ships the upstream relay and APK
 │         ▼                              │  relay-status, relay-client│
 │  Backend: Rust (apps/desktop/src-tauri)                             │
 │    commands.rs   thin async command layer                           │
-│    session.rs    one reverse-tethering session                      │
+│    session.rs    reverse-tethering sessions                         │
 │    paths.rs      locate adb, relay and APK                          │
 │         │                        │                                  │
 │         ▼                        ▼                                  │
@@ -73,22 +73,32 @@ three reasons:
 ### Backend: the session
 
 `session.rs` owns everything that must be cleaned up: the relay process and the
-serial of the device whose client was started.
+serials of the devices whose client was started. Several phones can be
+connected at once; they all share one relay, each through its own
+`adb reverse` tunnel.
 
 - **Serialized actions.** Connect, disconnect, install and repair take an
   operation lock, so two clicks cannot interleave. Device polling does not take
   this lock, so the device list keeps updating during a slow install.
 - **Connect order.** Validate the options, start the relay (or reuse it on the
   same port), then install, tunnel and start the client. If starting the client
-  fails, the relay started for this attempt is stopped again.
+  fails, the relay started for this attempt is stopped again, unless other
+  phones use it. While other phones are connected, a new phone joins the
+  running relay even if the port was changed in Preferences meanwhile.
 - **Relay monitoring.** Threads read the relay's stdout and stderr, forward
   each line to the log view, and count `Client #N connected` / `disconnected`
   lines to produce `relay-client` events. A watcher reports an unexpected exit
   as a `relay-status` event with state `crashed`. A generation counter keeps
   threads of an old relay from reporting on a new one.
-- **Disconnect** stops the client on the device, removes the tunnel, and stops
-  the relay. The computer side is always stopped, even when the phone can no
-  longer be reached.
+- **Telling phones apart.** The relay numbers its clients but does not know
+  which phone each one is. A new connection goes to the phone still waiting
+  for one; with several waiting, to the one whose `GnirehtetService` is
+  running (`dumpsys activity services`), which means its VPN was accepted,
+  falling back to the one started first. These lookups run on their own thread
+  so the relay's output keeps flowing.
+- **Disconnect** stops the client on one device (or all of them) and removes
+  its tunnel; the relay stops with the last phone. The computer side is always
+  stopped, even when the phone can no longer be reached.
 - **Close.** Handled natively in `tray.rs`. With nothing connected, the window
   closes and the app exits. While connected, the window hides if a tray icon
   is visible; the tray menu restores the window or exits. With no visible tray
@@ -98,7 +108,7 @@ serial of the device whose client was started.
 - **Second launch.** `tauri-plugin-single-instance` brings the running window
   back instead of starting another instance and relay.
 - **Exit.** On `RunEvent::Exit`, the relay is stopped immediately and the
-  phone gets a bounded amount of time to stop its client. The app never touches
+  phones get a bounded amount of time to stop their clients. The app never touches
   a device it did not start a client on.
 
 Every command returns either a value or a `CommandError { code, message }`. The
@@ -108,7 +118,8 @@ UI maps codes to explanations in `src/lib/errors.ts`.
 
 `app.svelte.ts` holds the application state (a single Svelte 5 runes object).
 It polls `list_devices` every 2 seconds while the window is visible, and drives
-the connection through these phases:
+each phone's connection through these phases. The view shows the phone
+selected in the picker; the others keep running in the background.
 
 | Phase | Meaning |
 |-------|---------|
@@ -116,8 +127,8 @@ the connection through these phases:
 | `starting` | `connect` in progress. |
 | `waiting` | Relay and client started; waiting for the user to accept the VPN. |
 | `connected` | The relay reported a client connection. |
-| `interrupted` | The session's device disappeared from adb (cable unplugged). When it returns, the tunnel is restored automatically. |
-| `failed` | The relay exited unexpectedly. |
+| `interrupted` | The phone disappeared from adb (cable unplugged). When it returns, the tunnel is restored automatically. |
+| `failed` | The relay exited unexpectedly. Every connected phone is affected. |
 | `stopping` | `disconnect` in progress. |
 
 The pure transition helpers live in `session-logic.ts` and are unit-tested.
@@ -142,9 +153,9 @@ phone connection is started automatically.
 |---------|-------------|
 | `check_adb` | Run `adb version`; errors with `ADB_MISSING` or `ADB_PATH_INVALID`. |
 | `list_devices` | `adb devices -l`, parsed. |
-| `get_session` | Snapshot of the running session (used after a UI reload). |
-| `connect(serial, options)` | Start a session. |
-| `disconnect` | Stop the session. |
+| `get_session` | The relay status and every phone's session (used after a UI reload). |
+| `connect(serial, options)` | Start a session for one phone. |
+| `disconnect(serial?)` | Stop one phone's session, or all of them without a serial. |
 | `install_client(serial)` | Reinstall the client APK. |
 | `repair_tunnel(serial)` | Recreate the reverse tunnel. |
 | `get_environment` | Resolved tool paths and app version (the version is shown under Preferences → About). |
@@ -154,7 +165,7 @@ phone connection is started automatically.
 | `quit` | Exit the app (after the webview confirmed disconnecting). |
 
 Events: `log` (a log entry), `relay-status` (relay state changes) and
-`relay-client` (client connected or disconnected, with the current count).
+`relay-client` (a phone's VPN connected or disconnected, with its serial).
 
 ### Locating the tools
 

@@ -58,7 +58,7 @@
     accept() {
       if (demo.stage !== "waiting") return;
       log("info", "relay", "Client #0 connected");
-      emit("relay-client", { connected: true, clientId: 0, connectedClients: 1 });
+      emit("relay-client", { connected: true, clientId: 0, serial: PHONE.serial });
       setStage("connected");
     },
     unplug() {
@@ -123,7 +123,7 @@
         case "list_devices":
           return demo.devices;
         case "get_session":
-          return { relay: demo.relay, serial: null, connectedClients: 0 };
+          return { relay: demo.relay, sessions: [] };
         case "connect":
           setStage("starting");
           log("info", "app", `Starting the relay on port ${PORT}`);

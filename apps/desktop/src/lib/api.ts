@@ -22,7 +22,8 @@ export const api = {
   getSession: () => invoke<SessionSnapshot>("get_session"),
   connect: (serial: string, options: ConnectOptions) =>
     invoke<RelayStatus>("connect", { serial, options }),
-  disconnect: () => invoke<RelayStatus>("disconnect"),
+  /** Disconnect one device, or every device when `serial` is null. */
+  disconnect: (serial: string | null) => invoke<RelayStatus>("disconnect", { serial }),
   installClient: (serial: string) => invoke<void>("install_client", { serial }),
   repairTunnel: (serial: string) => invoke<void>("repair_tunnel", { serial }),
   getEnvironment: () => invoke<Environment>("get_environment"),

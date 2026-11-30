@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deviceName, formatDuration, pickSelection, sessionDeviceChange } from "./session-logic";
+import { deviceName, formatDuration, phaseTone, pickSelection, sessionDeviceChange } from "./session-logic";
 import type { DeviceInfo } from "./types";
 
 const device = (serial: string, state = "device", model: string | null = null): DeviceInfo => ({
@@ -10,18 +10,32 @@ const device = (serial: string, state = "device", model: string | null = null): 
 });
 
 describe("pickSelection", () => {
-  it("keeps the session device selected", () => {
-    expect(pickSelection([device("A")], "A", "B")).toBe("B");
+  it("keeps an unplugged session device selected", () => {
+    expect(pickSelection([device("A")], "B", ["B"])).toBe("B");
   });
 
   it("keeps a still-present selection", () => {
-    expect(pickSelection([device("A"), device("B")], "B", null)).toBe("B");
+    expect(pickSelection([device("A"), device("B")], "B", [])).toBe("B");
+    expect(pickSelection([device("A"), device("B")], "B", ["A"])).toBe("B");
   });
 
   it("prefers the first ready device", () => {
-    expect(pickSelection([device("A", "unauthorized"), device("B")], null, null)).toBe("B");
-    expect(pickSelection([device("A", "offline")], "gone", null)).toBe("A");
-    expect(pickSelection([], "gone", null)).toBeNull();
+    expect(pickSelection([device("A", "unauthorized"), device("B")], null, [])).toBe("B");
+    expect(pickSelection([device("A", "offline")], "gone", [])).toBe("A");
+    expect(pickSelection([], "gone", [])).toBeNull();
+  });
+
+  it("falls back to a session device when nothing is plugged in", () => {
+    expect(pickSelection([], "gone", ["C"])).toBe("C");
+  });
+});
+
+describe("phaseTone", () => {
+  it("colors phones by how their connection is doing", () => {
+    expect(phaseTone("connected")).toBe("success");
+    expect(phaseTone("waiting")).toBe("warning");
+    expect(phaseTone("interrupted")).toBe("danger");
+    expect(phaseTone("idle")).toBeNull();
   });
 });
 

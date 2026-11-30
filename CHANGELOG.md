@@ -6,6 +6,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Several phones at once**: connect more than one phone, all sharing one
+  relay. The phone picker stays visible while connected, with a status dot
+  per phone, and each phone disconnects on its own.
+
 ## [1.2.0]
 
 ### Added

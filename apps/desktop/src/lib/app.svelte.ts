@@ -18,6 +18,15 @@ const LOG_LIMIT = 2000;
 
 const STOPPED: RelayStatus = { state: "stopped", port: null, pid: null, message: null };
 
+/** A phone the client was started on. */
+export type PhoneSession = {
+  phase: Phase;
+  /** Start of the current phase, for elapsed-time display. */
+  since: number;
+  /** Last known details, kept while the phone is unplugged. */
+  device: DeviceInfo | null;
+};
+
 class AppState {
   adb = $state<AdbInfo | null>(null);
   adbError = $state<CommandError | null>(null);
@@ -29,12 +38,8 @@ class AppState {
   selectedSerial = $state<string | null>(null);
   relay = $state<RelayStatus>(STOPPED);
 
-  phase = $state<Phase>("idle");
-  sessionSerial = $state<string | null>(null);
-  /** Last known details of the session device, kept while it is unplugged. */
-  sessionDevice = $state<DeviceInfo | null>(null);
-  /** Start of the current waiting/connected period, for elapsed-time display. */
-  phaseSince = $state<number>(Date.now());
+  /** Every phone with a session, by serial. They share one relay. */
+  sessions = $state<Record<string, PhoneSession>>({});
 
   error = $state<CommandError | null>(null);
   notice = $state<string | null>(null);
@@ -51,12 +56,56 @@ class AppState {
     return this.devices.find((d) => d.serial === this.selectedSerial) ?? null;
   }
 
+  /** The selected phone's session; the view always shows the selected phone. */
+  get session(): PhoneSession | null {
+    return (this.selectedSerial && this.sessions[this.selectedSerial]) || null;
+  }
+
+  get phase(): Phase {
+    return this.session?.phase ?? "idle";
+  }
+
+  get phaseSince(): number {
+    return this.session?.since ?? Date.now();
+  }
+
+  /** The selected phone's serial while it has a session. */
+  get sessionSerial(): string | null {
+    return this.session ? this.selectedSerial : null;
+  }
+
+  get sessionDevice(): DeviceInfo | null {
+    return this.session?.device ?? null;
+  }
+
   get sessionActive(): boolean {
     return isSessionPhase(this.phase);
   }
 
+  /** Whether any phone has a session. */
+  get anyActive(): boolean {
+    return Object.keys(this.sessions).length > 0;
+  }
+
+  /** Phones to pick from: plugged-in devices, then unplugged session phones. */
+  get phones(): DeviceInfo[] {
+    const listed = new Set(this.devices.map((d) => d.serial));
+    const unplugged = Object.entries(this.sessions)
+      .filter(([serial]) => !listed.has(serial))
+      .map(([serial, s]) => s.device ?? { serial, state: "offline", model: null, product: null });
+    return [...this.devices, ...unplugged];
+  }
+
+  phaseOf(serial: string): Phase {
+    return this.sessions[serial]?.phase ?? "idle";
+  }
+
+  /** An action is running. Connects and disconnects of all phones count:
+   * the backend runs them one at a time. */
   get busy(): boolean {
-    return this.task !== null || this.phase === "starting" || this.phase === "stopping";
+    return (
+      this.task !== null || Object.values(this.sessions).some((s) => s.phase === "starting" || s.phase === "stopping")
+    );
   }
 
   async start() {
@@ -131,41 +180,57 @@ class AppState {
   }
 
   select(serial: string) {
-    if (!this.sessionActive) this.selectedSerial = serial;
+    if (this.selectedSerial === serial) return;
+    this.selectedSerial = serial;
+    this.error = null;
+    this.notice = null;
   }
 
+  /** Connect the selected phone. Phones already connected stay connected. */
   async connect() {
     const serial = this.selectedSerial;
     if (!serial || this.busy) return;
     this.error = null;
     this.notice = null;
-    this.phase = "starting";
-    this.sessionSerial = serial;
-    this.sessionDevice = this.selectedDevice;
+    this.#setPhase(serial, "starting", this.selectedDevice);
     try {
       this.relay = await api.connect(serial, settings.connectOptions());
       // The VPN may already have connected while the command was finishing.
-      if (this.phase === "starting") this.#setPhase("waiting");
+      if (this.phaseOf(serial) === "starting") this.#setPhase(serial, "waiting");
     } catch (e) {
       this.error = toCommandError(e);
       await this.#restoreSession();
     }
   }
 
+  /** Disconnect the selected phone. */
   async disconnect() {
-    if (this.phase === "idle" || this.phase === "stopping") return;
-    this.phase = "stopping";
+    const serial = this.sessionSerial;
+    if (!serial || this.phase === "stopping") return;
+    this.#setPhase(serial, "stopping");
     this.error = null;
     try {
-      const status = await api.disconnect();
+      const status = await api.disconnect(serial);
       this.relay = status;
       this.notice = status.message;
     } catch (e) {
       this.error = toCommandError(e);
     }
-    this.phase = "idle";
-    this.sessionSerial = null;
-    this.sessionDevice = null;
+    delete this.sessions[serial];
+  }
+
+  /** Disconnect every phone and stop the relay (before quitting). */
+  async disconnectAll() {
+    for (const serial of Object.keys(this.sessions)) this.#setPhase(serial, "stopping");
+    this.error = null;
+    try {
+      const status = await api.disconnect(null);
+      this.relay = status;
+      this.notice = status.message;
+    } catch (e) {
+      this.error = toCommandError(e);
+    }
+    this.sessions = {};
   }
 
   async installClient() {
@@ -188,12 +253,8 @@ class AppState {
     const serial = this.sessionSerial ?? this.selectedSerial;
     if (!serial || this.task) return;
     this.task = "repair";
-    this.error = null;
     try {
-      await api.repairTunnel(serial);
-      if (this.phase === "interrupted") this.#setPhase("waiting");
-    } catch (e) {
-      this.error = toCommandError(e);
+      await this.#restoreTunnel(serial);
     } finally {
       this.task = null;
     }
@@ -208,28 +269,53 @@ class AppState {
     this.notice = null;
   }
 
-  #setPhase(phase: Phase) {
-    this.phase = phase;
-    this.phaseSince = Date.now();
+  /** Set a phone's phase, creating its session if needed. */
+  #setPhase(serial: string, phase: Phase, device?: DeviceInfo | null) {
+    const current = this.sessions[serial];
+    if (current?.phase === phase && device === undefined) return;
+    this.sessions[serial] = {
+      phase,
+      since: current?.phase === phase ? current.since : Date.now(),
+      device: device ?? current?.device ?? this.devices.find((d) => d.serial === serial) ?? null,
+    };
   }
 
+  /** Recreate a phone's tunnel; it is lost whenever the cable is replugged. */
+  async #restoreTunnel(serial: string) {
+    try {
+      await api.repairTunnel(serial);
+      if (this.phaseOf(serial) === "interrupted") this.#setPhase(serial, "waiting");
+    } catch (e) {
+      if (serial === this.selectedSerial) this.error = toCommandError(e);
+    }
+  }
+
+  /** Rebuild the sessions from the backend (after a failure or a UI reload). */
   async #restoreSession() {
     try {
       const snapshot = await api.getSession();
       this.relay = snapshot.relay;
-      this.sessionSerial = snapshot.serial;
-      if (!snapshot.serial) {
-        this.phase = "idle";
-        this.sessionDevice = null;
-      } else if (snapshot.relay.state !== "running") {
-        this.phase = "failed";
-      } else {
-        this.#setPhase(snapshot.connectedClients > 0 ? "connected" : "waiting");
+      const running = snapshot.relay.state === "running";
+      const sessions: Record<string, PhoneSession> = {};
+      for (const { serial, connected } of snapshot.sessions) {
+        const previous = this.sessions[serial];
+        const phase: Phase = !running
+          ? "failed"
+          : connected
+            ? "connected"
+            : previous?.phase === "interrupted"
+              ? "interrupted"
+              : "waiting";
+        sessions[serial] = {
+          phase,
+          since: previous?.phase === phase ? previous.since : Date.now(),
+          device: previous?.device ?? this.devices.find((d) => d.serial === serial) ?? null,
+        };
       }
-      if (snapshot.serial) this.selectedSerial = snapshot.serial;
+      this.sessions = sessions;
+      if (!this.selectedSerial && snapshot.sessions[0]) this.selectedSerial = snapshot.sessions[0].serial;
     } catch {
-      this.phase = "idle";
-      this.sessionSerial = null;
+      this.sessions = {};
     }
   }
 
@@ -249,17 +335,20 @@ class AppState {
 
   #applyDevices(devices: DeviceInfo[]) {
     this.devices = devices;
-    this.selectedSerial = pickSelection(devices, this.selectedSerial, this.sessionSerial);
-    const current = devices.find((d) => d.serial === this.sessionSerial);
-    if (current) this.sessionDevice = current;
+    this.selectedSerial = pickSelection(devices, this.selectedSerial, Object.keys(this.sessions));
 
-    const change = sessionDeviceChange(this.phase, this.sessionSerial, devices);
-    if (change === "lost") {
-      this.#setPhase("interrupted");
-    } else if (change === "returned") {
-      // Replugging drops the adb reverse tunnel; restoring it lets the
-      // client on the phone reconnect by itself.
-      void this.repairTunnel();
+    for (const [serial, session] of Object.entries(this.sessions)) {
+      const current = devices.find((d) => d.serial === serial);
+      if (current && current !== session.device) session.device = current;
+
+      const change = sessionDeviceChange(session.phase, serial, devices);
+      if (change === "lost") {
+        this.#setPhase(serial, "interrupted");
+      } else if (change === "returned") {
+        // Replugging drops the adb reverse tunnel; restoring it lets the
+        // client on the phone reconnect by itself.
+        void this.#restoreTunnel(serial);
+      }
     }
   }
 
@@ -270,21 +359,29 @@ class AppState {
 
   #onRelayStatus(status: RelayStatus) {
     this.relay = status;
-    if (status.state === "crashed" && this.sessionActive && this.phase !== "stopping") {
-      this.phase = "failed";
-      this.error = { code: "RELAY_CRASHED", message: status.message ?? "The relay exited." };
+    if (status.state !== "crashed") return;
+    let affected = false;
+    for (const [serial, session] of Object.entries(this.sessions)) {
+      if (session.phase === "stopping") continue;
+      this.#setPhase(serial, "failed");
+      affected = true;
     }
+    if (affected) this.error = { code: "RELAY_CRASHED", message: status.message ?? "The relay exited." };
   }
 
   #onRelayClient(event: ClientEvent) {
-    if (!this.sessionActive || this.phase === "stopping") return;
+    const serial = event.serial;
+    const phase = serial ? this.sessions[serial]?.phase : undefined;
+    if (!serial || !phase || phase === "stopping") return;
     if (event.connected) {
-      if (this.phase !== "connected") this.#setPhase("connected");
-      this.error = null;
-    } else if (event.connectedClients === 0 && this.phase === "connected") {
+      this.#setPhase(serial, "connected");
+      // A restarted relay reconnects the other phones by itself: keep the
+      // crash message until none of them is left failed.
+      if (!Object.values(this.sessions).some((s) => s.phase === "failed")) this.error = null;
+    } else if (phase === "connected") {
       // The phone's VPN went away (turned off on the phone, or cable pulled);
       // the client reconnects by itself if it can.
-      this.#setPhase("waiting");
+      this.#setPhase(serial, "waiting");
     }
   }
 }

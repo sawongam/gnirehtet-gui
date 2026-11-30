@@ -61,10 +61,17 @@ impl RelayStatus {
 #[serde(rename_all = "camelCase")]
 pub struct SessionSnapshot {
     pub relay: RelayStatus,
-    /// Device the client was started on, while a session is active.
-    pub serial: Option<String>,
-    /// Devices currently connected to the relay through the tunnel.
-    pub connected_clients: u32,
+    /// Devices the client was started on, ordered by serial.
+    pub sessions: Vec<DeviceSession>,
+}
+
+/// A device the client was started on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceSession {
+    pub serial: String,
+    /// Whether its VPN is connected to the relay.
+    pub connected: bool,
 }
 
 /// Payload of the `relay-client` event: a device VPN connected to or
@@ -74,7 +81,8 @@ pub struct SessionSnapshot {
 pub struct ClientEvent {
     pub connected: bool,
     pub client_id: u32,
-    pub connected_clients: u32,
+    /// The device this connection belongs to, when it could be told.
+    pub serial: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

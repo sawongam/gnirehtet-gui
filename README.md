@@ -45,6 +45,8 @@ compiles it from that copy instead of downloading it.
 - Shows the connection state as it happens: starting, waiting for the phone's
   VPN prompt, connected, interrupted.
 - Restores the USB tunnel automatically when the cable is plugged back in.
+- Connects several phones at once, all sharing one relay. Pick a phone at the
+  top to see its status or disconnect it on its own.
 - Stops the VPN on the phone and the relay on the computer when you disconnect
   or quit.
 - Optional DNS servers, routes and relay port in Preferences; light and dark
@@ -64,7 +66,10 @@ Download the file for your system from the
 | Fedora, openSUSE | `gnirehtet-gui-<version>-linux-x64.rpm` |
 | Other Linux | `gnirehtet-gui-<version>-linux-x64.AppImage` |
 
-The app also needs **adb** (Android platform-tools). The
+The app talks to the phone through **adb** (Android platform-tools). If adb
+isn't installed, click **Install adb** in the app: it downloads Google's
+platform-tools into its own folder, with no admin rights or `PATH` changes. An
+adb you already have is used instead. The
 [installation guide](docs/INSTALL.md) has step-by-step instructions for each
 system and for preparing the phone.
 
@@ -104,7 +109,6 @@ These come from gnirehtet itself:
 
 - IPv4 only: IPv6 traffic is not relayed.
 - TCP and UDP only (no ICMP, so `ping` does not work on the phone).
-- One phone at a time in this app.
 
 ## FAQ
 
@@ -122,8 +126,8 @@ Only USB debugging has to be enabled. The app installs the small gnirehtet
 client on the phone the first time you connect.
 
 **Does it work without the command line?**
-Yes, that's the point of this app. You still need adb installed on the
-computer, but you never have to run it yourself.
+Yes, that's the point of this app. It uses adb behind the scenes and can
+install it for you with one click, so you never have to open a terminal.
 
 ## Building from source
 
