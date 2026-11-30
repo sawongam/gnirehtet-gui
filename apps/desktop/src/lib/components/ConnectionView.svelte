@@ -3,7 +3,7 @@
   import { api } from "$lib/api";
   import { app } from "$lib/app.svelte";
   import { deviceStateInfo, errorHelp } from "$lib/errors";
-  import { deviceName, formatDuration, isReady } from "$lib/session-logic";
+  import { deviceName, formatDuration, isReady, phaseTone } from "$lib/session-logic";
   import PhoneStage, { type Scene } from "./PhoneStage.svelte";
 
   /** After this long without a connection, suggest checking the phone. */
@@ -135,7 +135,17 @@
   });
 
   const canConnect = $derived(app.phase === "idle" && !!app.adb && isReady(app.selectedDevice) && !app.busy);
-  const showPicker = $derived(app.devices.length > 1 && !app.sessionActive);
+  // With several phones, the picker switches which one the view is about;
+  // each keeps its own connection.
+  const showPicker = $derived(app.phones.length > 1);
+  const phaseLabel: Record<string, string> = {
+    starting: "starting",
+    waiting: "waiting for the VPN prompt",
+    connected: "connected",
+    interrupted: "unplugged",
+    failed: "relay stopped",
+    stopping: "disconnecting",
+  };
 
   async function refresh() {
     refreshing = true;
@@ -154,18 +164,25 @@
   <section class="status" aria-live="polite">
     {#if showPicker}
       <div class="segmented picker" role="radiogroup" aria-label="Phone" transition:fly={{ y: -6, duration: 200 }}>
-        {#each app.devices as d (d.serial)}
+        {#each app.phones as d (d.serial)}
+          {@const phase = app.phaseOf(d.serial)}
+          {@const tone = phaseTone(phase)}
           <button
             type="button"
             role="radio"
             aria-checked={app.selectedSerial === d.serial}
+            aria-label={tone ? `${deviceName(d)}, ${phaseLabel[phase]}` : deviceName(d)}
             title={d.serial}
             onclick={() => app.select(d.serial)}
           >
-            {deviceName(d)}
+            {#if tone}<span class="dot {tone}" class:pulse={phase === "waiting" || phase === "starting"}></span>{/if}
+            <span class="label">{deviceName(d)}</span>
           </button>
         {/each}
       </div>
+      {#if app.phase === "connected" || app.phase === "waiting"}
+        <p class="meta numeric sub">{meta}</p>
+      {/if}
     {:else}
       <p class="meta numeric">{meta}</p>
     {/if}
@@ -279,9 +296,48 @@
     overflow-x: auto;
   }
   .picker button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     max-width: 180px;
+  }
+  .picker .label {
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .dot {
+    flex-shrink: 0;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    transition: background-color 300ms var(--ease);
+  }
+  .dot.success {
+    background: var(--success-dot);
+  }
+  .dot.warning {
+    background: var(--warning-dot);
+  }
+  .dot.danger {
+    background: var(--danger-dot);
+  }
+  .dot.pulse {
+    animation: dot-pulse 1.6s ease-in-out infinite;
+  }
+  @keyframes dot-pulse {
+    50% {
+      opacity: 0.35;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dot.pulse {
+      animation: none;
+    }
+  }
+  .meta.sub {
+    min-height: 0;
+    margin-top: 8px;
   }
 
   .text {

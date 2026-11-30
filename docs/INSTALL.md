@@ -146,6 +146,8 @@ Some manufacturers add extra switches:
 
 1. Open Gnirehtet. Once the phone is detected, the window shows **Ready to
    connect**. With more than one phone plugged in, pick one above the status.
+   Each phone connects on its own: connect one, then pick the next one and
+   click **Connect** again. A colored dot shows how each phone is doing.
 2. Click **Connect**. The first time, the gnirehtet client is installed on the
    phone.
 3. On the phone, accept the **Connection request** prompt. This is Android's

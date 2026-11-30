@@ -317,6 +317,17 @@ impl AdbClient {
         self.exec_activity(serial, args.iter().map(|s| s.to_string()).collect())
     }
 
+    /// Whether the client's VPN service is running, i.e. the user accepted
+    /// the VPN prompt and the client is (re)connecting to the relay.
+    pub fn is_client_running(&self, serial: Option<&str>) -> Result<bool, CommandExecutionError> {
+        let output = self.exec(
+            serial,
+            os_args(&["shell", "dumpsys", "activity", "services", CLIENT_PACKAGE]),
+            TIMEOUT_SHELL,
+        )?;
+        Ok(client_service_running(&output.stdout))
+    }
+
     pub fn restart(
         &self,
         serial: Option<&str>,
@@ -545,6 +556,14 @@ fn installed_version_code(dumpsys: &str) -> Option<&str> {
     })
 }
 
+/// Whether `dumpsys activity services <package>` lists the VPN service.
+/// With nothing running it prints `(nothing)` instead of a `ServiceRecord`.
+fn client_service_running(dumpsys: &str) -> bool {
+    dumpsys
+        .lines()
+        .any(|line| line.contains("ServiceRecord") && line.contains("GnirehtetService"))
+}
+
 /// Validate a comma-separated list of IPv4 DNS servers.
 ///
 /// Values end up in a device-side shell command line (`adb shell am start`),
@@ -636,6 +655,19 @@ fn device_property(line: &str, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_running_client_service() {
+        let running = "\
+ACTIVITY MANAGER SERVICES (dumpsys activity services)
+  User 0 active services:
+  * ServiceRecord{5c1a2e1 u0 com.genymobile.gnirehtet/.GnirehtetService}
+    intent={cmp=com.genymobile.gnirehtet/.GnirehtetService}
+";
+        assert!(client_service_running(running));
+        let idle = "ACTIVITY MANAGER SERVICES (dumpsys activity services)\n  (nothing)\n";
+        assert!(!client_service_running(idle));
+    }
 
     #[test]
     fn parse_devices_empty() {

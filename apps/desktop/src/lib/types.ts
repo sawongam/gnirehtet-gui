@@ -24,14 +24,21 @@ export type RelayStatus = {
 
 export type SessionSnapshot = {
   relay: RelayStatus;
-  serial: string | null;
-  connectedClients: number;
+  /** Devices the client was started on. */
+  sessions: DeviceSession[];
+};
+
+export type DeviceSession = {
+  serial: string;
+  /** Whether its VPN is connected to the relay. */
+  connected: boolean;
 };
 
 export type ClientEvent = {
   connected: boolean;
   clientId: number;
-  connectedClients: number;
+  /** The device the connection belongs to, when the backend could tell. */
+  serial: string | null;
 };
 
 export type LogLevel = "debug" | "info" | "warn" | "error";

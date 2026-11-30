@@ -6,6 +6,12 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.3.0]
+
+### Added
+
+- Connect several phones at once, each with its own status and Disconnect
+
 ## [1.2.0]
 
 ### Added
@@ -78,7 +84,9 @@ First public release.
 - Installers: `.deb`, `.rpm`, AppImage, `.msi`, NSIS `.exe` and `.dmg`, built by
   the release workflow.
 
-[Unreleased]: https://github.com/sawongam/gnirehtet-gui/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/sawongam/gnirehtet-gui/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/sawongam/gnirehtet-gui/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/sawongam/gnirehtet-gui/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/sawongam/gnirehtet-gui/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/sawongam/gnirehtet-gui/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/sawongam/gnirehtet-gui/releases/tag/v0.1.0

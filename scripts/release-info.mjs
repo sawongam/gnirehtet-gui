@@ -3,9 +3,9 @@
 // Fails if Cargo.lock is stale or a second copy of the version has crept into
 // tauri.conf.json or package.json.
 //
-// With --notes <file>, also writes the release notes to <file>: a Downloads
-// table followed by the CHANGELOG.md section for that version, failing if the
-// section is missing or empty.
+// With --notes <file>, also writes the release notes to <file>: "What's new"
+// (the CHANGELOG.md section for that version, as one list) followed by the
+// files to download, failing if the section is missing or empty.
 //
 // Usage: node scripts/release-info.mjs [--notes <file>]
 
@@ -43,32 +43,33 @@ function changelogSection(version) {
   return body;
 }
 
-// The Downloads table at the top of the release notes. File names must match
-// the ones the Release workflow gives the installers.
-function downloads(version, homepage) {
-  const file = (suffix) => `gnirehtet-gui-${version}-${suffix}`;
-  const macOpen =
-    "Open it and drag the app to *Applications*. The app is not notarized: the first time, right-click it and choose **Open**.";
-  const rows = [
-    ["Windows 10, 11", "windows-x64-setup.exe",
-      "Run the installer. SmartScreen warns about an unknown publisher: *More info* → *Run anyway*."],
-    ["macOS, Apple Silicon (M1 and later)", "macos-apple-silicon.dmg", macOpen],
-    ["macOS, Intel", "macos-intel.dmg", macOpen],
-    ["Debian, Ubuntu, Mint", "linux-x64.deb", `\`sudo apt install ./${file("linux-x64.deb")}\``],
-    ["Fedora, openSUSE", "linux-x64.rpm", `\`sudo dnf install ./${file("linux-x64.rpm")}\` (\`zypper install\` on openSUSE)`],
-    ["Other Linux", "linux-x64.AppImage", "Make it executable (`chmod +x`) and run it."],
-  ];
-  const guide = `${homepage}/blob/v${version}/docs/INSTALL.md`;
+// The changelog section as one flat list: the "### Added" style headings
+// are dropped and wrapped bullets joined onto one line each.
+function whatsNew(section) {
+  const items = [];
+  for (const line of section.split("\n")) {
+    if (!line.trim() || line.startsWith("#")) continue;
+    if (/^[-*] /.test(line)) items.push(`- ${line.slice(2).trim()}`);
+    else if (items.length) items[items.length - 1] += ` ${line.trim()}`;
+    else items.push(`- ${line.trim()}`);
+  }
+  return ["What's new:", ...items].join("\n");
+}
+
+// Where to get the app. File names must match the ones the Release workflow
+// gives the installers.
+function downloads(version) {
+  const file = (suffix) => `\`gnirehtet-gui-${version}-${suffix}\``;
   return [
-    "## Downloads",
+    "### Get it",
     "",
-    "| System | File | How to install |",
-    "| --- | --- | --- |",
-    ...rows.map(([system, suffix, how]) => `| ${system} | \`${file(suffix)}\` | ${how} |`),
-    "",
-    `The app also needs **adb** (Android platform-tools) on the computer and USB debugging on the phone. The [installation guide](${guide}) covers both.`,
-    "",
-    "Verify a download against `SHA256SUMS.txt`.",
+    "Download a file below:",
+    `- **Windows:** ${file("windows-x64-setup.exe")}`,
+    `- **macOS (Apple Silicon):** ${file("macos-apple-silicon.dmg")}`,
+    `- **macOS (Intel):** ${file("macos-intel.dmg")}`,
+    `- **Linux (Debian, Ubuntu):** ${file("linux-x64.deb")}`,
+    `- **Linux (Fedora, openSUSE):** ${file("linux-x64.rpm")}`,
+    `- **Linux (other):** ${file("linux-x64.AppImage")}`,
   ].join("\n");
 }
 
@@ -87,11 +88,9 @@ function main() {
   for (const [file, data] of [["tauri.conf.json", tauri], ["package.json", json("apps/desktop/package.json")]]) {
     if ("version" in data) throw new Error(`Remove "version" from ${file}; the root Cargo.toml holds it.`);
   }
-  const homepage = tauri.bundle.homepage;
 
   if (notes) {
-    const body = changelogSection(version);
-    writeFileSync(notes, `${downloads(version, homepage)}\n\n## What's changed\n\n${body}\n`);
+    writeFileSync(notes, `${whatsNew(changelogSection(version))}\n\n${downloads(version)}\n`);
   }
   console.log(version);
 }
