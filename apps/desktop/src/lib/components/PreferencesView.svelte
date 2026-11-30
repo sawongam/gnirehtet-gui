@@ -86,7 +86,7 @@
       <p class="group-note">
         {#if saved}
           <span class="tone-success">Saved.</span>
-        {:else if app.sessionActive && dirty}
+        {:else if app.anyActive && dirty}
           Changes apply after you reconnect.
         {:else}
           Applies the next time you connect.

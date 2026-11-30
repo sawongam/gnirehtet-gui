@@ -28,17 +28,36 @@ export function isReady(device: DeviceInfo | undefined | null): boolean {
 }
 
 /**
- * Keep the current selection when possible; during a session the session
- * device stays selected; otherwise prefer the first ready device.
+ * Keep the current selection while that device is listed or has a session
+ * (an unplugged phone stays selected); otherwise prefer the first ready
+ * device, then any device, then any session.
  */
 export function pickSelection(
   devices: DeviceInfo[],
   current: string | null,
-  sessionSerial: string | null,
+  sessionSerials: string[],
 ): string | null {
-  if (sessionSerial) return sessionSerial;
-  if (current && devices.some((d) => d.serial === current)) return current;
-  return devices.find(isReady)?.serial ?? devices[0]?.serial ?? null;
+  if (current && (sessionSerials.includes(current) || devices.some((d) => d.serial === current))) {
+    return current;
+  }
+  return devices.find(isReady)?.serial ?? devices[0]?.serial ?? sessionSerials[0] ?? null;
+}
+
+/** Status dot shown next to a phone in the picker. */
+export function phaseTone(phase: Phase): "success" | "warning" | "danger" | null {
+  switch (phase) {
+    case "connected":
+      return "success";
+    case "starting":
+    case "waiting":
+    case "stopping":
+      return "warning";
+    case "interrupted":
+    case "failed":
+      return "danger";
+    default:
+      return null;
+  }
 }
 
 /** What a new device list means for the running session. */

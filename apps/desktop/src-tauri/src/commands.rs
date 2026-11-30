@@ -81,9 +81,13 @@ pub async fn connect(
         .map_err(|err| CommandError::new("INTERNAL", err.to_string()))?
 }
 
+/// Disconnect one device, or every device when `serial` is omitted.
 #[tauri::command]
-pub async fn disconnect(session: State<'_, Arc<Session>>) -> CommandResult<RelayStatus> {
-    blocking(&session, |s| Ok(s.disconnect())).await
+pub async fn disconnect(
+    session: State<'_, Arc<Session>>,
+    serial: Option<String>,
+) -> CommandResult<RelayStatus> {
+    blocking(&session, move |s| Ok(s.disconnect(serial.as_deref()))).await
 }
 
 #[tauri::command]

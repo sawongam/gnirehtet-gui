@@ -1,5 +1,6 @@
-//! Reverse-tethering session: relay process, ADB client commands, and the
-//! events that keep the UI in sync.
+//! Reverse-tethering sessions: one relay process shared by every connected
+//! phone, the ADB client commands per phone, and the events that keep the UI
+//! in sync.
 //!
 //! Locking: `operation` serializes user actions (connect, disconnect,
 //! install, repair) so they cannot interleave. `relay` and `active` are only
@@ -9,17 +10,18 @@
 use crate::error::{CommandError, CommandResult};
 use crate::relay_output::{self, ClientChange};
 use crate::types::{
-    AdbInfo, ClientEvent, ConnectOptions, DeviceInfo, LogEntry, LogLevel, LogSource, RelayState,
-    RelayStatus, SessionSnapshot,
+    AdbInfo, ClientEvent, ConnectOptions, DeviceInfo, DeviceSession, LogEntry, LogLevel, LogSource,
+    RelayState, RelayStatus, SessionSnapshot,
 };
 use gnirehtet_controller::gnirehtet_adb::{
     validate_dns_servers, validate_routes, AdbClient, AdbConfig, VpnOptions,
 };
 use gnirehtet_controller::{RelayStdio, RelaySupervisor, DEFAULT_RELAY_PORT};
 use log::{info, warn};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread;
@@ -30,7 +32,7 @@ const TAG: &str = "Session";
 /// How often the relay process is checked for an unexpected exit.
 const RELAY_POLL_INTERVAL: Duration = Duration::from_millis(300);
 
-/// Upper bound for stopping the device client when the app exits.
+/// Upper bound for stopping the device clients when the app exits.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Receives the events the UI listens to.
@@ -40,22 +42,27 @@ pub trait EventSink: Send + Sync + 'static {
     fn relay_client(&self, event: &ClientEvent);
 }
 
+/// A phone the app started the client on.
 #[derive(Debug, Clone)]
 struct ActiveSession {
-    serial: String,
     port: u16,
+    /// Relay client id of this phone's VPN, while it is connected.
+    client: Option<u32>,
+    /// Start order, used to attribute relay connections to phones.
+    started: u64,
 }
 
 pub struct Session {
     /// Replaced when the app installs its own adb.
     adb: RwLock<AdbClient>,
     relay: Mutex<RelaySupervisor>,
-    active: Mutex<Option<ActiveSession>>,
+    /// Keyed by device serial.
+    active: Mutex<BTreeMap<String, ActiveSession>>,
     operation: Mutex<()>,
     /// Incremented whenever the relay is intentionally started or stopped, so
     /// monitors of a previous relay go quiet instead of reporting a crash.
     generation: AtomicU64,
-    connected_clients: AtomicU32,
+    started: AtomicU64,
     events: Arc<dyn EventSink>,
 }
 
@@ -77,10 +84,10 @@ impl Session {
         Arc::new(Self {
             adb: RwLock::new(adb),
             relay: Mutex::new(RelaySupervisor::new(relay_binary)),
-            active: Mutex::new(None),
+            active: Mutex::new(BTreeMap::new()),
             operation: Mutex::new(()),
             generation: AtomicU64::new(0),
-            connected_clients: AtomicU32::new(0),
+            started: AtomicU64::new(0),
             events,
         })
     }
@@ -133,17 +140,23 @@ impl Session {
     }
 
     pub fn snapshot(&self) -> SessionSnapshot {
+        let sessions = lock(&self.active)
+            .iter()
+            .map(|(serial, session)| DeviceSession {
+                serial: serial.clone(),
+                connected: session.client.is_some(),
+            })
+            .collect();
         SessionSnapshot {
             relay: self.relay_status(),
-            serial: lock(&self.active).as_ref().map(|a| a.serial.clone()),
-            connected_clients: self.connected_clients.load(Ordering::SeqCst),
+            sessions,
         }
     }
 
     /// Whether exiting now would cut a phone off: a client was started or our
     /// relay is running.
     pub fn is_active(&self) -> bool {
-        let client_started = lock(&self.active).is_some();
+        let client_started = !lock(&self.active).is_empty();
         client_started || lock(&self.relay).is_running()
     }
 
@@ -164,7 +177,7 @@ impl Session {
         let serial = validate_serial(serial)?;
         let _operation = lock(&self.operation);
         let port = lock(&self.active)
-            .as_ref()
+            .get(serial)
             .map(|a| a.port)
             .or_else(|| lock(&self.relay).port())
             .unwrap_or(DEFAULT_RELAY_PORT);
@@ -175,6 +188,8 @@ impl Session {
     }
 
     /// Start the relay if needed, then install, tunnel and start the client.
+    /// Phones that are already connected stay connected: they all share one
+    /// relay.
     ///
     /// On success the device shows the VPN permission prompt; a `relay-client`
     /// event follows once the user accepts it.
@@ -184,11 +199,11 @@ impl Session {
         options: ConnectOptions,
     ) -> CommandResult<RelayStatus> {
         let serial = validate_serial(serial)?;
-        let port = options.port.unwrap_or(DEFAULT_RELAY_PORT);
-        if port < 1024 {
+        let requested_port = options.port.unwrap_or(DEFAULT_RELAY_PORT);
+        if requested_port < 1024 {
             return Err(CommandError::new(
                 "INVALID_ARGUMENT",
-                format!("Invalid port {port}: use a port between 1024 and 65535"),
+                format!("Invalid port {requested_port}: use a port between 1024 and 65535"),
             ));
         }
         let dns_servers = non_blank(options.dns_servers.as_deref())
@@ -202,16 +217,34 @@ impl Session {
 
         let _operation = lock(&self.operation);
 
-        // One device at a time: switching devices stops the previous client.
-        // For the same device the session is kept until the new start succeeds,
-        // so a failed reconnect can still be cleaned up by `disconnect`.
-        let previous = lock(&self.active).clone();
-        if let Some(previous) = previous.filter(|p| p.serial != serial) {
-            self.stop_client(&previous.serial);
-            *lock(&self.active) = None;
-        }
+        // Other phones keep the relay they are tunnelled to: join it rather
+        // than restart it on a port changed in Preferences meanwhile.
+        let others_active = lock(&self.active).keys().any(|s| s != serial);
+        let running_port = lock(&self.relay).port();
+        let port = match running_port {
+            Some(running) if others_active => {
+                if running != requested_port {
+                    info!(target: TAG, "Other phones use the relay on port {running}; joining it");
+                }
+                running
+            }
+            _ => requested_port,
+        };
 
         let started_relay = self.ensure_relay(port)?;
+
+        // Registered before the client starts: a phone that accepted the VPN
+        // before is not asked again and connects at once, and its relay
+        // connection must find it.
+        let started = self.started.fetch_add(1, Ordering::SeqCst);
+        let previous = lock(&self.active).insert(
+            serial.to_string(),
+            ActiveSession {
+                port,
+                client: None,
+                started,
+            },
+        );
         let result = self.start_client(
             serial,
             &VpnOptions {
@@ -221,34 +254,62 @@ impl Session {
             },
         );
         if let Err(err) = result {
-            if started_relay {
+            // For a reconnect the previous session is kept, so `disconnect`
+            // still cleans up the device. A relay started for this attempt
+            // alone is stopped again.
+            let no_sessions = {
+                let mut active = lock(&self.active);
+                match previous {
+                    Some(previous) => {
+                        active.insert(serial.to_string(), previous);
+                    }
+                    None => {
+                        active.remove(serial);
+                    }
+                }
+                active.is_empty()
+            };
+            if started_relay && no_sessions {
                 self.stop_relay();
             }
             warn!(target: TAG, "{err}");
             return Err(err);
         }
 
-        *lock(&self.active) = Some(ActiveSession {
-            serial: serial.to_string(),
-            port,
-        });
         info!(target: TAG, "Waiting for the VPN to be accepted on {serial}");
         Ok(self.relay_status())
     }
 
-    /// Stop the client on the device, remove the tunnel and stop the relay.
+    /// Stop the client on one device (or on every device with `None`) and
+    /// remove its tunnel. The relay is stopped once no phone uses it.
     ///
-    /// Always leaves the computer side stopped, even if the device cannot be
+    /// Always leaves the computer side stopped, even if a device cannot be
     /// reached; `message` then says so.
-    pub fn disconnect(&self) -> RelayStatus {
+    pub fn disconnect(&self, serial: Option<&str>) -> RelayStatus {
         let _operation = lock(&self.operation);
-        let active = lock(&self.active).take();
-        let reached = active
-            .as_ref()
-            .is_none_or(|active| self.stop_client(&active.serial));
-        self.stop_relay();
-        let mut status = RelayStatus::stopped();
-        if !reached {
+        let stopping: Vec<String> = {
+            let mut active = lock(&self.active);
+            match serial {
+                Some(serial) => active
+                    .remove_entry(serial)
+                    .map(|(serial, _)| serial)
+                    .into_iter()
+                    .collect(),
+                None => std::mem::take(&mut *active).into_keys().collect(),
+            }
+        };
+        let unreached: Vec<&String> = stopping
+            .iter()
+            .filter(|serial| !self.stop_client(serial))
+            .collect();
+
+        let mut status = if lock(&self.active).is_empty() {
+            self.stop_relay();
+            RelayStatus::stopped()
+        } else {
+            self.relay_status()
+        };
+        if !unreached.is_empty() {
             status.message = Some(
                 "The device could not be reached; its VPN may still be on until it is reconnected."
                     .into(),
@@ -257,22 +318,34 @@ impl Session {
         status
     }
 
-    /// Exit path: stop the relay immediately, then give the device a bounded
-    /// amount of time to stop its client. Never touches a device this app did
-    /// not start a client on.
+    /// Exit path: stop the relay immediately, then give the devices a bounded
+    /// amount of time to stop their clients. Never touches a device this app
+    /// did not start a client on.
     pub fn shutdown(self: &Arc<Self>) {
         self.stop_relay();
-        let Some(active) = lock(&self.active).take() else {
+        let serials: Vec<String> = std::mem::take(&mut *lock(&self.active))
+            .into_keys()
+            .collect();
+        if serials.is_empty() {
             return;
-        };
+        }
+        let count = serials.len();
         let (done_tx, done_rx) = mpsc::channel();
-        let session = Arc::clone(self);
-        thread::spawn(move || {
-            session.stop_client(&active.serial);
-            let _ = done_tx.send(());
-        });
-        if done_rx.recv_timeout(SHUTDOWN_TIMEOUT).is_err() {
-            warn!(target: TAG, "Timed out stopping the client on exit");
+        for serial in serials {
+            let session = Arc::clone(self);
+            let done_tx = done_tx.clone();
+            thread::spawn(move || {
+                session.stop_client(&serial);
+                let _ = done_tx.send(());
+            });
+        }
+        let deadline = std::time::Instant::now() + SHUTDOWN_TIMEOUT;
+        for _ in 0..count {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if done_rx.recv_timeout(left).is_err() {
+                warn!(target: TAG, "Timed out stopping the clients on exit");
+                return;
+            }
         }
     }
 
@@ -320,7 +393,7 @@ impl Session {
             relay.stop();
         }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        self.connected_clients.store(0, Ordering::SeqCst);
+        self.forget_clients();
 
         info!(target: TAG, "Starting the relay on port {port}");
         let stdio = relay.start(port).map_err(|err| {
@@ -343,11 +416,18 @@ impl Session {
     fn stop_relay(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         let was_running = lock(&self.relay).stop();
-        self.connected_clients.store(0, Ordering::SeqCst);
+        self.forget_clients();
         if was_running {
             info!(target: TAG, "Relay stopped");
         }
         self.events.relay_status(&RelayStatus::stopped());
+    }
+
+    /// The relay's client ids die with it.
+    fn forget_clients(&self) {
+        for session in lock(&self.active).values_mut() {
+            session.client = None;
+        }
     }
 
     fn relay_status(&self) -> RelayStatus {
@@ -369,13 +449,24 @@ impl Session {
 
     /// Forward relay output to the log and watch for an unexpected exit.
     fn monitor_relay(self: &Arc<Self>, stdio: RelayStdio, generation: u64) {
+        // Client changes are handled on their own thread, in order: telling
+        // phones apart may take an adb call, which must not stall the pipe.
+        let (changes_tx, changes_rx) = mpsc::channel();
         let session = Arc::clone(self);
         thread::spawn(move || {
-            session.pump_output(stdio.stdout, LogLevel::Info, generation, true);
+            for change in changes_rx {
+                if session.is_current(generation) {
+                    session.on_client_change(change);
+                }
+            }
         });
         let session = Arc::clone(self);
         thread::spawn(move || {
-            session.pump_output(stdio.stderr, LogLevel::Warn, generation, false);
+            session.pump_output(stdio.stdout, LogLevel::Info, generation, Some(changes_tx));
+        });
+        let session = Arc::clone(self);
+        thread::spawn(move || {
+            session.pump_output(stdio.stderr, LogLevel::Warn, generation, None);
         });
         let session = Arc::clone(self);
         thread::spawn(move || session.watch_relay(generation));
@@ -386,7 +477,7 @@ impl Session {
         pipe: impl Read,
         fallback: LogLevel,
         generation: u64,
-        track_clients: bool,
+        changes: Option<mpsc::Sender<ClientChange>>,
     ) {
         let mut reader = BufReader::new(pipe);
         let mut buf = Vec::new();
@@ -401,9 +492,9 @@ impl Session {
             }
             let text = String::from_utf8_lossy(&buf);
             let line = relay_output::parse_line(text.trim_end(), fallback);
-            if track_clients {
+            if let Some(changes) = &changes {
                 if let Some(change) = relay_output::client_change(&line.message) {
-                    self.on_client_change(change);
+                    let _ = changes.send(change);
                 }
             }
             self.events.log(LogEntry {
@@ -416,26 +507,64 @@ impl Session {
     }
 
     fn on_client_change(&self, change: ClientChange) {
-        let (connected, client_id) = match change {
-            ClientChange::Connected(id) => (true, id),
-            ClientChange::Disconnected(id) => (false, id),
+        let (connected, client_id, serial) = match change {
+            ClientChange::Connected(id) => (true, id, self.attribute_client(id)),
+            ClientChange::Disconnected(id) => {
+                let mut active = lock(&self.active);
+                let serial =
+                    active
+                        .iter_mut()
+                        .find(|(_, s)| s.client == Some(id))
+                        .map(|(serial, s)| {
+                            s.client = None;
+                            serial.clone()
+                        });
+                (false, id, serial)
+            }
         };
-        let count = if connected {
-            self.connected_clients.fetch_add(1, Ordering::SeqCst) + 1
-        } else {
-            let previous = self
-                .connected_clients
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                    Some(n.saturating_sub(1))
-                })
-                .unwrap_or(0);
-            previous.saturating_sub(1)
-        };
+        if let Some(serial) = &serial {
+            let what = if connected {
+                "connected"
+            } else {
+                "disconnected"
+            };
+            info!(target: TAG, "{serial} {what} (client #{client_id})");
+        }
         self.events.relay_client(&ClientEvent {
             connected,
             client_id,
-            connected_clients: count,
+            serial,
         });
+    }
+
+    /// Work out which phone a new relay connection comes from. The relay
+    /// does not know: with one phone waiting it is that phone; with several,
+    /// the one whose VPN service is running (it was accepted), falling back
+    /// to the earliest started.
+    fn attribute_client(&self, id: u32) -> Option<String> {
+        let mut candidates: Vec<(u64, String)> = lock(&self.active)
+            .iter()
+            .filter(|(_, s)| s.client.is_none())
+            .map(|(serial, s)| (s.started, serial.clone()))
+            .collect();
+        candidates.sort();
+        let serial = match candidates.len() {
+            0 => return None,
+            1 => candidates.remove(0).1,
+            _ => {
+                let adb = self.adb();
+                candidates
+                    .iter()
+                    .find(|(_, serial)| adb.is_client_running(Some(serial)).unwrap_or(false))
+                    .unwrap_or(&candidates[0])
+                    .1
+                    .clone()
+            }
+        };
+        let mut active = lock(&self.active);
+        let session = active.get_mut(&serial).filter(|s| s.client.is_none())?;
+        session.client = Some(id);
+        Some(serial)
     }
 
     fn watch_relay(&self, generation: u64) {
@@ -454,7 +583,7 @@ impl Session {
                 Err(err) => warn!(target: TAG, "Cannot check the relay process: {err}"),
             }
         };
-        self.connected_clients.store(0, Ordering::SeqCst);
+        self.forget_clients();
         let message = format!("The relay stopped unexpectedly ({status})");
         warn!(target: TAG, "{message}");
         self.events.relay_status(&RelayStatus {
@@ -667,8 +796,14 @@ exec sleep 30";
         assert!(wait_for(|| !lock(&fx.recorder.clients).is_empty()));
         let event = lock(&fx.recorder.clients)[0].clone();
         assert!(event.connected);
-        assert_eq!(event.connected_clients, 1);
-        assert_eq!(fx.session.snapshot().serial.as_deref(), Some("SERIAL1"));
+        assert_eq!(event.serial.as_deref(), Some("SERIAL1"));
+        assert_eq!(
+            fx.session.snapshot().sessions,
+            vec![DeviceSession {
+                serial: "SERIAL1".into(),
+                connected: true
+            }]
+        );
 
         let calls = fx.adb_calls();
         let port = fx.port;
@@ -684,7 +819,7 @@ exec sleep 30";
             "already installed"
         );
 
-        let status = fx.session.disconnect();
+        let status = fx.session.disconnect(Some("SERIAL1"));
         assert_eq!(status.state, RelayState::Stopped);
         assert!(status.message.is_none());
         let calls = fx.adb_calls();
@@ -698,7 +833,7 @@ exec sleep 30";
         assert!(lock(&fx.recorder.statuses)
             .iter()
             .all(|s| s.state != RelayState::Crashed));
-        assert!(fx.session.snapshot().serial.is_none());
+        assert!(fx.session.snapshot().sessions.is_empty());
     }
 
     #[test]
@@ -720,7 +855,7 @@ exit 0"#;
             .position(|c| c.contains("am start"))
             .expect("started");
         assert!(install < start);
-        fx.session.disconnect();
+        fx.session.disconnect(None);
     }
 
     #[test]
@@ -774,7 +909,7 @@ exit 0"#;
             err.message
         );
         assert_eq!(fx.session.snapshot().relay.state, RelayState::Stopped);
-        assert!(fx.session.snapshot().serial.is_none());
+        assert!(fx.session.snapshot().sessions.is_empty());
     }
 
     #[test]
@@ -808,8 +943,8 @@ exit 0"#;
             .any(|s| s.state == RelayState::Crashed)));
         assert_eq!(fx.session.snapshot().relay.state, RelayState::Stopped);
         // The session is kept so that disconnect still stops the device client.
-        assert_eq!(fx.session.snapshot().serial.as_deref(), Some("S"));
-        fx.session.disconnect();
+        assert_eq!(fx.session.snapshot().sessions.len(), 1);
+        fx.session.disconnect(None);
         assert!(fx.adb_calls().iter().any(|c| c.contains("gnirehtet.STOP")));
     }
 
@@ -823,7 +958,7 @@ exit 0"#;
         let mut fx = Fixture::new("unplugged", adb, "exec sleep 30");
         fx.listen_for_relay(Duration::from_secs(3));
         fx.session.connect("S", fx.options(None)).expect("connect");
-        let status = fx.session.disconnect();
+        let status = fx.session.disconnect(None);
         assert_eq!(status.state, RelayState::Stopped);
         assert!(status.message.is_some());
         assert!(!lock(&fx.session.relay).is_running());
@@ -843,5 +978,91 @@ exit 0"#;
         std::fs::remove_file(fx.dir.join("gnirehtet.apk")).unwrap();
         let err = fx.session.install_client("S").expect_err("no apk");
         assert_eq!(err.code, "APK_MISSING");
+    }
+
+    #[test]
+    fn phones_share_one_relay() {
+        let mut fx = Fixture::new("shared", INSTALLED_ADB, "exec sleep 30");
+        fx.listen_for_relay(Duration::from_secs(3));
+        fx.session
+            .connect("A", fx.options(None))
+            .expect("connect A");
+        let pid = fx.session.snapshot().relay.pid;
+        fx.session
+            .connect("B", fx.options(None))
+            .expect("connect B");
+        assert_eq!(fx.session.snapshot().relay.pid, pid, "relay reused");
+        assert_eq!(fx.session.snapshot().sessions.len(), 2);
+        assert!(
+            !fx.adb_calls().iter().any(|c| c.contains("gnirehtet.STOP")),
+            "connecting B leaves A alone"
+        );
+
+        let status = fx.session.disconnect(Some("A"));
+        assert_eq!(status.state, RelayState::Running, "B still uses the relay");
+        let calls = fx.adb_calls();
+        assert!(calls
+            .iter()
+            .any(|c| c.starts_with("-s A shell am start -a com.genymobile.gnirehtet.STOP")));
+        assert!(!calls
+            .iter()
+            .any(|c| c.starts_with("-s B shell am start -a com.genymobile.gnirehtet.STOP")));
+
+        let status = fx.session.disconnect(Some("B"));
+        assert_eq!(status.state, RelayState::Stopped);
+        assert!(fx.session.snapshot().sessions.is_empty());
+    }
+
+    #[test]
+    fn connection_is_attributed_to_the_accepting_phone() {
+        // Both phones wait; only B's VPN service runs, so B accepted.
+        let adb = r#"case "$*" in
+  *"dumpsys package"*) echo "    versionCode=9" ;;
+  "-s B shell dumpsys activity services"*) echo "  * ServiceRecord{1 u0 com.genymobile.gnirehtet/.GnirehtetService}" ;;
+  *"dumpsys activity services"*) echo "  (nothing)" ;;
+esac
+exit 0"#;
+        let relay = "sleep 1
+echo '2026-01-01 00:00:00.000 INFO TunnelServer: Client #0 connected'
+sleep 0.3
+echo '2026-01-01 00:00:00.000 INFO TunnelServer: Client #0 disconnected'
+exec sleep 30";
+        let mut fx = Fixture::new("attribute", adb, relay);
+        fx.listen_for_relay(Duration::from_secs(4));
+        fx.session
+            .connect("A", fx.options(None))
+            .expect("connect A");
+        fx.session
+            .connect("B", fx.options(None))
+            .expect("connect B");
+
+        assert!(wait_for(|| lock(&fx.recorder.clients).len() >= 2));
+        let events = lock(&fx.recorder.clients).clone();
+        assert!(events[0].connected);
+        assert_eq!(events[0].serial.as_deref(), Some("B"));
+        assert!(!events[1].connected);
+        assert_eq!(events[1].serial.as_deref(), Some("B"));
+        assert!(fx.session.snapshot().sessions.iter().all(|s| !s.connected));
+        fx.session.disconnect(None);
+    }
+
+    #[test]
+    fn phone_connecting_before_start_returns_is_attributed() {
+        // VPN accepted on an earlier run: no prompt, the phone connects
+        // while `am start` is still returning.
+        let adb = r#"case "$*" in
+  *"dumpsys package"*) echo "    versionCode=9" ;;
+  *"am start"*) sleep 0.8; echo "Starting: Intent { cmp=com.genymobile.gnirehtet/.GnirehtetActivity }" ;;
+esac
+exit 0"#;
+        let relay = "echo '2026-01-01 00:00:00.000 INFO TunnelServer: Client #0 connected'
+exec sleep 30";
+        let mut fx = Fixture::new("early", adb, relay);
+        fx.listen_for_relay(Duration::from_secs(3));
+        fx.session.connect("S", fx.options(None)).expect("connect");
+        assert!(wait_for(|| !lock(&fx.recorder.clients).is_empty()));
+        assert_eq!(lock(&fx.recorder.clients)[0].serial.as_deref(), Some("S"));
+        assert!(fx.session.snapshot().sessions[0].connected);
+        fx.session.disconnect(None);
     }
 }

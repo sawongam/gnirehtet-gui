@@ -108,7 +108,7 @@
     },
     {
       q: "What doesn't it do?",
-      a: "These limits come from gnirehtet itself: IPv4 only, TCP and UDP only (so ping doesn't work on the phone), and one phone at a time.",
+      a: "These limits come from gnirehtet itself: IPv4 only (no IPv6), and TCP and UDP only (so ping doesn't work on the phone).",
     },
   ];
 

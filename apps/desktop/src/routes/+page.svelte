@@ -17,7 +17,7 @@
 
   async function quit() {
     quitting = true;
-    await app.disconnect();
+    await app.disconnectAll();
     try {
       await api.quit();
     } catch {
@@ -70,7 +70,7 @@
 <Dialog
   bind:open={quitDialogOpen}
   title="Disconnect and quit?"
-  description="The phone is still using this connection. Quitting turns off its VPN and stops the relay. To keep it running with the window closed, install a system tray (on Linux: libayatana-appindicator3 and a panel that shows tray icons)."
+  description="A phone is still using this connection. Quitting turns off the VPN on every connected phone and stops the relay. To keep it running with the window closed, install a system tray (on Linux: libayatana-appindicator3 and a panel that shows tray icons)."
   confirmLabel={quitting ? "Disconnecting…" : "Disconnect and quit"}
   busy={quitting}
   onConfirm={quit}
