@@ -232,6 +232,19 @@ impl Session {
         };
 
         let started_relay = self.ensure_relay(port)?;
+
+        // Registered before the client starts: a phone that accepted the VPN
+        // before is not asked again and connects at once, and its relay
+        // connection must find it.
+        let started = self.started.fetch_add(1, Ordering::SeqCst);
+        let previous = lock(&self.active).insert(
+            serial.to_string(),
+            ActiveSession {
+                port,
+                client: None,
+                started,
+            },
+        );
         let result = self.start_client(
             serial,
             &VpnOptions {
@@ -241,25 +254,28 @@ impl Session {
             },
         );
         if let Err(err) = result {
-            // A relay started for this attempt alone is stopped again. For
-            // a reconnect the session is kept, so `disconnect` still cleans
-            // up the device.
-            if started_relay && lock(&self.active).is_empty() {
+            // For a reconnect the previous session is kept, so `disconnect`
+            // still cleans up the device. A relay started for this attempt
+            // alone is stopped again.
+            let no_sessions = {
+                let mut active = lock(&self.active);
+                match previous {
+                    Some(previous) => {
+                        active.insert(serial.to_string(), previous);
+                    }
+                    None => {
+                        active.remove(serial);
+                    }
+                }
+                active.is_empty()
+            };
+            if started_relay && no_sessions {
                 self.stop_relay();
             }
             warn!(target: TAG, "{err}");
             return Err(err);
         }
 
-        let started = self.started.fetch_add(1, Ordering::SeqCst);
-        lock(&self.active).insert(
-            serial.to_string(),
-            ActiveSession {
-                port,
-                client: None,
-                started,
-            },
-        );
         info!(target: TAG, "Waiting for the VPN to be accepted on {serial}");
         Ok(self.relay_status())
     }
@@ -1027,6 +1043,26 @@ exec sleep 30";
         assert!(!events[1].connected);
         assert_eq!(events[1].serial.as_deref(), Some("B"));
         assert!(fx.session.snapshot().sessions.iter().all(|s| !s.connected));
+        fx.session.disconnect(None);
+    }
+
+    #[test]
+    fn phone_connecting_before_start_returns_is_attributed() {
+        // VPN accepted on an earlier run: no prompt, the phone connects
+        // while `am start` is still returning.
+        let adb = r#"case "$*" in
+  *"dumpsys package"*) echo "    versionCode=9" ;;
+  *"am start"*) sleep 0.8; echo "Starting: Intent { cmp=com.genymobile.gnirehtet/.GnirehtetActivity }" ;;
+esac
+exit 0"#;
+        let relay = "echo '2026-01-01 00:00:00.000 INFO TunnelServer: Client #0 connected'
+exec sleep 30";
+        let mut fx = Fixture::new("early", adb, relay);
+        fx.listen_for_relay(Duration::from_secs(3));
+        fx.session.connect("S", fx.options(None)).expect("connect");
+        assert!(wait_for(|| !lock(&fx.recorder.clients).is_empty()));
+        assert_eq!(lock(&fx.recorder.clients)[0].serial.as_deref(), Some("S"));
+        assert!(fx.session.snapshot().sessions[0].connected);
         fx.session.disconnect(None);
     }
 }
