@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { base } from "$app/paths";
   import Nav from "$lib/components/Nav.svelte";
   import DownloadButton from "$lib/components/DownloadButton.svelte";
   import Demo from "$lib/components/Demo.svelte";
   import HowItWorks from "$lib/components/HowItWorks.svelte";
   import Downloads from "$lib/components/Downloads.svelte";
+  import Footer from "$lib/components/Footer.svelte";
   import { reveal } from "$lib/reveal";
-  import { DOCS, RELEASES, REPO, SITE, UPSTREAM } from "$lib/site";
+  import { RELEASES, REPO, SITE, UPSTREAM } from "$lib/site";
   import { release } from "$lib/release.svelte";
 
   const uses = [
@@ -273,20 +273,7 @@
   </section>
 </main>
 
-<footer>
-  <div class="wrap foot">
-    <span class="brand">
-      <img src="{base}/icon.svg" alt="" width="22" height="22" />
-      Gnirehtet GUI
-    </span>
-    <nav aria-label="Project">
-      <a href={REPO}>Source code</a>
-      <a href="{DOCS}/TROUBLESHOOTING.md">Troubleshooting</a>
-      <a href="{REPO}/blob/master/CHANGELOG.md">Changelog</a>
-      <a href="{REPO}/blob/master/LICENSE">Apache License 2.0</a>
-    </nav>
-  </div>
-</footer>
+<Footer />
 
 <style>
   /* ---------- Hero ---------- */
@@ -565,7 +552,7 @@
     color: var(--fg-dim);
   }
 
-  /* ---------- Credit and footer ---------- */
+  /* ---------- Credit ---------- */
 
   .credit {
     padding: 0 0 clamp(48px, 8vw, 96px);
@@ -576,38 +563,6 @@
     font-size: 15px;
     color: var(--fg-faint);
     text-align: center;
-  }
-
-  footer {
-    border-top: 1px solid var(--line);
-  }
-  .foot {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px 32px;
-    padding-top: 28px;
-    padding-bottom: 40px;
-  }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-family: var(--font-display);
-    font-weight: 650;
-  }
-  .foot nav {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px 24px;
-    font-size: 14.5px;
-  }
-  .foot nav a {
-    color: var(--fg-dim);
-  }
-  .foot nav a:hover {
-    color: var(--fg);
   }
 
   @media (max-width: 960px) {

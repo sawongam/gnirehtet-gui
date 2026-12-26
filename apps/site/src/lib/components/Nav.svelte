@@ -14,8 +14,8 @@
       <span>Gnirehtet GUI</span>
     </a>
     <div class="links">
-      <a class="hide-sm" href="#how">How it works</a>
-      <a class="hide-sm" href="#download">Download</a>
+      <a class="hide-sm" href="{base}/#how">How it works</a>
+      <a class="hide-sm" href="{base}/#download">Download</a>
       <a href={REPO}>GitHub</a>
     </div>
   </div>

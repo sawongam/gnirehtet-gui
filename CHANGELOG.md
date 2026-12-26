@@ -6,6 +6,10 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The **Run at startup** checkbox no longer stays ticked when the change fails
+
 ## [1.3.0]
 
 ### Added
