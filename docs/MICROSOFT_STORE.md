@@ -40,7 +40,7 @@ Certification Kit.
 
 - **Price / markets:** Free, all markets.
 - **Category:** Utilities & tools.
-- **Privacy policy URL:** `https://github.com/sawongam/gnirehtet-gui/blob/prod/PRIVACY.md` (live once merged to `prod`).
+- **Privacy policy URL:** `https://gnirehtet.sangamadhikari.com/privacy` (live once merged to `prod` and the Site workflow has run).
 - **Website / support:** `https://gnirehtet.sangamadhikari.com` / `https://github.com/sawongam/gnirehtet-gui/issues`
 - **Age rating:** questionnaire: utility app, no user-generated content, no purchases.
 
