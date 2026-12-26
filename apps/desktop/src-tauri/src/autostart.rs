@@ -30,11 +30,21 @@ impl Autostart {
     }
 
     pub fn is_enabled(&self) -> CommandResult<bool> {
+        // A Store (MSIX) install cannot use the Run key: its registry writes
+        // are private to the package.
+        #[cfg(target_os = "windows")]
+        if store::is_packaged() {
+            return store::is_enabled();
+        }
         self.launcher()?.is_enabled().map_err(failed)
     }
 
     /// Applies the change and returns the state read back from the OS.
     pub fn set_enabled(&self, enabled: bool) -> CommandResult<bool> {
+        #[cfg(target_os = "windows")]
+        if store::is_packaged() {
+            return store::set_enabled(enabled);
+        }
         let launcher = self.launcher()?;
         if enabled {
             launcher.enable().map_err(failed)?;
@@ -47,6 +57,11 @@ impl Autostart {
     /// Rewrites an existing registration so it points at this executable,
     /// e.g. after an AppImage was moved or the app was reinstalled elsewhere.
     pub fn refresh(&self) {
+        // Windows keeps a packaged app's startup task pointing at it.
+        #[cfg(target_os = "windows")]
+        if store::is_packaged() {
+            return;
+        }
         let Ok(launcher) = &self.0 else { return };
         match launcher.is_enabled() {
             Ok(true) => {
@@ -80,6 +95,57 @@ fn build(appimage: Option<&Path>) -> Result<AutoLaunch, String> {
     #[cfg(target_os = "macos")]
     builder.set_use_launch_agent(true);
     builder.build().map_err(|e| e.to_string())
+}
+
+/// Start at sign-in for the Microsoft Store package, through the startup task
+/// declared in `windows/msix/AppxManifest.xml`.
+#[cfg(target_os = "windows")]
+mod store {
+    use crate::error::{CommandError, CommandResult};
+    use windows::core::h;
+    use windows::ApplicationModel::{Package, StartupTask, StartupTaskState};
+
+    pub fn is_packaged() -> bool {
+        Package::Current().is_ok()
+    }
+
+    fn failed(err: windows::core::Error) -> CommandError {
+        CommandError::new("AUTOSTART_FAILED", err.to_string())
+    }
+
+    /// Blocks, so it must not run on the UI thread. The id matches the manifest.
+    fn task() -> windows::core::Result<StartupTask> {
+        StartupTask::GetAsync(h!("GnirehtetStartup"))?.get()
+    }
+
+    fn on(state: StartupTaskState) -> bool {
+        state == StartupTaskState::Enabled || state == StartupTaskState::EnabledByPolicy
+    }
+
+    pub fn is_enabled() -> CommandResult<bool> {
+        task().and_then(|t| t.State()).map(on).map_err(failed)
+    }
+
+    pub fn set_enabled(enabled: bool) -> CommandResult<bool> {
+        let task = task().map_err(failed)?;
+        if !enabled {
+            task.Disable().map_err(failed)?;
+            return is_enabled();
+        }
+        let state = task
+            .RequestEnableAsync()
+            .and_then(|op| op.get())
+            .map_err(failed)?;
+        // Once turned off in Windows, only the user can turn it back on.
+        let blocked = match state {
+            StartupTaskState::DisabledByUser => {
+                "Startup is turned off in Windows. Turn it on in Settings > Apps > Startup."
+            }
+            StartupTaskState::DisabledByPolicy => "Your organization has turned off startup apps.",
+            _ => return Ok(on(state)),
+        };
+        Err(CommandError::new("AUTOSTART_BLOCKED", blocked))
+    }
 }
 
 #[cfg(target_os = "windows")]

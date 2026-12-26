@@ -24,6 +24,10 @@ gnirehtet-controller = { path = "../../../crates/gnirehtet-controller" }
 ureq = { version = "2", default-features = false, features = ["tls"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+# Same version as tauri's; for the Store package's startup task.
+windows = { version = "0.61", features = ["ApplicationModel", "Foundation"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Versions used by tauri's GTK stack; only needed to detect the tray.
 gio = "0.18"
