@@ -49,10 +49,13 @@ export class StartupPreference {
     this.#publish({ busy: true, error: null });
     try {
       this.#publish({ enabled: await this.backend.setAutostart(enabled), loaded: true });
-    } catch {
+    } catch (err) {
       // A failed operation may have changed the OS before returning an error.
       // Require a fresh read before allowing another change.
-      this.#publish({ loaded: false, error: "Could not update startup settings. Try again." });
+      const { code, message } = (err ?? {}) as { code?: string; message?: string };
+      // Windows says how to lift its own block; show that.
+      const error = code === "AUTOSTART_BLOCKED" && message;
+      this.#publish({ loaded: false, error: error || "Could not update startup settings. Try again." });
     } finally {
       this.#publish({ busy: false });
     }

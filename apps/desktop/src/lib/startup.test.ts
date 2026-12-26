@@ -90,6 +90,21 @@ describe("startup preference", () => {
     expect(f.state.error).toBeNull();
   });
 
+  it("shows how to lift a block set in Windows", async () => {
+    let state: StartupState = { ...initialStartupState };
+    const message = "Turn it on in Settings > Apps > Startup.";
+    const preference = new StartupPreference(
+      {
+        isAutostartEnabled: async () => false,
+        setAutostart: () => Promise.reject({ code: "AUTOSTART_BLOCKED", message }),
+      },
+      (next) => (state = next),
+    );
+    await preference.load();
+    await preference.setEnabled(true);
+    expect(state).toEqual({ enabled: false, loaded: false, busy: false, error: message });
+  });
+
   it("does not show success when the OS state cannot be verified after a write", async () => {
     const f = fixture();
     await f.preference.load();

@@ -4,6 +4,7 @@ Thumbs.db
 .idea/
 .vscode/
 node_modules/
+__pycache__/
 dist/
 build/
 .svelte-kit/
@@ -23,3 +24,6 @@ apps/desktop/src-tauri/binaries/gnirehtet-*
 # Landing site: the desktop UI built for its live demo
 apps/desktop/build-demo/
 apps/site/static/demo/
+
+# Microsoft Store images, created by store-assets/render.py
+store-assets/microsoft/

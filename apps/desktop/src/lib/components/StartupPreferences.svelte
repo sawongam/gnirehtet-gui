@@ -32,9 +32,8 @@
       <input
         id="run-at-startup"
         type="checkbox"
-        checked={startup.enabled}
+        bind:checked={() => startup.enabled, (enabled) => void preference.setEnabled(enabled)}
         disabled={!available || !startup.loaded || startup.busy}
-        onchange={(event) => preference.setEnabled(event.currentTarget.checked)}
       />
     </label>
   </div>
