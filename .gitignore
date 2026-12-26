@@ -4,6 +4,7 @@ Thumbs.db
 .idea/
 .vscode/
 node_modules/
+__pycache__/
 dist/
 build/
 .svelte-kit/

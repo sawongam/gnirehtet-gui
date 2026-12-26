@@ -114,6 +114,13 @@ jobs:
           args: --target ${{ matrix.target }}
           releaseId: ${{ needs.prepare.outputs.release-id }}
 
+  # Not needed by publish: a Store packaging failure never holds up downloads.
+  microsoft-store:
+    name: Microsoft Store
+    needs: prepare
+    if: needs.prepare.outputs.release-id != '' && vars.MSIX_IDENTITY_NAME != ''
+    uses: ./.github/workflows/msix.yml
+
   publish:
     name: Publish release
     needs: [prepare, build]
