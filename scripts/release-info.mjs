@@ -14,7 +14,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const read = (path) => readFileSync(join(ROOT, path), "utf8");
+// Git checks files out with CRLF line endings on Windows.
+const read = (path) => readFileSync(join(ROOT, path), "utf8").replaceAll("\r\n", "\n");
 const json = (path) => JSON.parse(read(path));
 
 function cargoVersion() {
