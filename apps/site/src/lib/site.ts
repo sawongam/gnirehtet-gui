@@ -3,6 +3,7 @@ export const SITE = "https://gnirehtet.sangamadhikari.com";
 export const REPO = "https://github.com/sawongam/gnirehtet-gui";
 export const RELEASES = `${REPO}/releases/latest`;
 export const DOCS = `${REPO}/blob/master/docs`;
+export const STORE = "https://apps.microsoft.com/detail/9P5P7XF35VPK";
 export const UPSTREAM = "https://github.com/Genymobile/gnirehtet";
 
 export type Os = "windows" | "mac" | "linux";

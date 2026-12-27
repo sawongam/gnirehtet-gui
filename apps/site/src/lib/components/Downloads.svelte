@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { base } from "$app/paths";
   import { reveal } from "$lib/reveal";
-  import { DOCS, DOWNLOADS, RELEASES, detectOs, type Os } from "$lib/site";
+  import { DOCS, DOWNLOADS, RELEASES, STORE, detectOs, type Os } from "$lib/site";
   import { release } from "$lib/release.svelte";
 
   let os = $state<Os | null>(null);
@@ -26,6 +27,9 @@
           <dd>adb, from Android platform-tools</dd>
         </div>
       </dl>
+      <a class="store" href={STORE} use:reveal={210}>
+        <img src="{base}/microsoft-store.svg" alt="Get it from Microsoft" height="48" />
+      </a>
       <p class="more" use:reveal={240}>
         <a href="{DOCS}/INSTALL.md">Installation guide</a>
         <a href={RELEASES}>All files and checksums</a>
@@ -91,6 +95,13 @@
   dd {
     margin: 0;
     color: var(--fg-dim);
+  }
+
+  .store {
+    justify-self: start;
+  }
+  .store img {
+    display: block;
   }
 
   .more {

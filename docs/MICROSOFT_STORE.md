@@ -119,7 +119,3 @@ All in `store-assets/microsoft/`, which is not in git. To generate them, see the
 The screenshots are the real UI running against the website demo's scripted
 backend, with a drawn Windows title bar. Replace them with captures from Windows
 if certification objects.
-
-## After it is approved
-
-Add the Store link to the README's install table and the release notes.
