@@ -14,7 +14,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const read = (path) => readFileSync(join(ROOT, path), "utf8");
+// Git checks files out with CRLF line endings on Windows.
+const read = (path) => readFileSync(join(ROOT, path), "utf8").replaceAll("\r\n", "\n");
 const json = (path) => JSON.parse(read(path));
 
 function cargoVersion() {
@@ -56,6 +57,9 @@ function whatsNew(section) {
   return ["What's new:", ...items].join("\n");
 }
 
+const STORE_BADGE =
+  '<a href="https://apps.microsoft.com/detail/9P5P7XF35VPK"><img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Get it from Microsoft" height="48"></a>';
+
 // Where to get the app. File names must match the ones the Release workflow
 // gives the installers.
 function downloads(version) {
@@ -63,7 +67,9 @@ function downloads(version) {
   return [
     "### Get it",
     "",
-    "Download a file below:",
+    STORE_BADGE,
+    "",
+    "Or download a file below:",
     `- **Windows:** ${file("windows-x64-setup.exe")}`,
     `- **macOS (Apple Silicon):** ${file("macos-apple-silicon.dmg")}`,
     `- **macOS (Intel):** ${file("macos-intel.dmg")}`,
