@@ -54,7 +54,7 @@ compiles it from that copy instead of downloading it.
 
 ## Install
 
-<a href="https://apps.microsoft.com/detail/STORE_ID"><img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Get it from Microsoft" height="48"></a>
+<a href="https://apps.microsoft.com/detail/9P5P7XF35VPK"><img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Get it from Microsoft" height="48"></a>
 
 On Windows, get it from the Microsoft Store. Or download the file for your system from the
 [latest release](https://github.com/sawongam/gnirehtet-gui/releases/latest):

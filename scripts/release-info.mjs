@@ -57,7 +57,7 @@ function whatsNew(section) {
 }
 
 const STORE_BADGE =
-  '<a href="https://apps.microsoft.com/detail/STORE_ID"><img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Get it from Microsoft" height="48"></a>';
+  '<a href="https://apps.microsoft.com/detail/9P5P7XF35VPK"><img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Get it from Microsoft" height="48"></a>';
 
 // Where to get the app. File names must match the ones the Release workflow
 // gives the installers.
