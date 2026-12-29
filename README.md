@@ -66,6 +66,7 @@ On Windows, get it from the Microsoft Store. Or download the file for your syste
 | macOS, Intel | `gnirehtet-gui-<version>-macos-intel.dmg` |
 | Debian, Ubuntu, Mint | `gnirehtet-gui-<version>-linux-x64.deb` |
 | Fedora, openSUSE | `gnirehtet-gui-<version>-linux-x64.rpm` |
+| Arch Linux, Manjaro | [`gnirehtet-gui-bin`](https://aur.archlinux.org/packages/gnirehtet-gui-bin) from the AUR: `yay -S gnirehtet-gui-bin` |
 | Other Linux | `gnirehtet-gui-<version>-linux-x64.AppImage` |
 
 The app talks to the phone through **adb** (Android platform-tools). If adb
